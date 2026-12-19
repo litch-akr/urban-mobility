@@ -1,0 +1,130 @@
+name: velib-flow
+
+# Démarrage : docker compose up -d
+# Le producteur (collecte Vélib' + météo) démarre tout seul et tourne en continu.
+
+services:
+
+  # ---------- Kafka (mode KRaft, sans Zookeeper) ----------
+  kafka:
+    image: apache/kafka:3.8.0
+    container_name: kafka
+    ports:
+      - "29092:29092"   # accès depuis ta machine (localhost:29092)
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:9092,HOST://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_LOG_RETENTION_HOURS: 168
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    restart: unless-stopped
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: velib
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      - kafka
+
+  # ---------- Hadoop HDFS ----------
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    ports:
+      - "9870:9870"   # interface web HDFS
+      - "9000:9000"
+    environment:
+      CLUSTER_NAME: velib
+    env_file: ./hadoop.env
+    volumes:
+      - hdfs_namenode:/hadoop/dfs/name
+    restart: unless-stopped
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode
+    environment:
+      SERVICE_PRECONDITION: "namenode:9870"
+    env_file: ./hadoop.env
+    volumes:
+      - hdfs_datanode:/hadoop/dfs/data
+    depends_on:
+      - namenode
+    restart: unless-stopped
+
+  # ---------- MongoDB ----------
+  mongo:
+    image: mongo:7
+    container_name: mongo
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    restart: unless-stopped
+
+  mongo-express:
+    image: mongo-express:1.0.2
+    container_name: mongo-express
+    ports:
+      - "8081:8081"
+    environment:
+      ME_CONFIG_MONGODB_URL: mongodb://mongo:27017/
+    depends_on:
+      - mongo
+
+  # ---------- Spark (mode local, on lance les jobs avec docker exec) ----------
+  spark:
+    image: apache/spark:3.5.3-scala2.12-java17-python3-ubuntu
+    container_name: spark
+    user: root
+    command: ["tail", "-f", "/dev/null"]
+    ports:
+      - "4040:4040"   # interface web Spark (quand un job tourne)
+    volumes:
+      - ./big-data:/opt/big-data
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      HDFS_URL: hdfs://namenode:9000
+      MONGO_URI: mongodb://mongo:27017
+    depends_on:
+      - kafka
+      - namenode
+      - mongo
+    restart: unless-stopped
+
+  # ---------- Producteur : Vélib' + météo -> Kafka (tourne en continu) ----------
+  producer:
+    build: ./big-data/producer
+    container_name: velib-producer
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      POLL_SECONDS: 60
+      WEATHER_POLL_SECONDS: 600
+    depends_on:
+      - kafka
+    restart: unless-stopped
+
+volumes:
+  kafka_data:
+  hdfs_namenode:
+  hdfs_datanode:
+  mongo_data:
+
+# MySQL n'est pas dans Docker : on utilise celui de XAMPP (localhost:3306).
+# Talend et Power BI se connectent à MongoDB (localhost:27017),
+# HDFS (localhost:9870 / 9000) et MySQL (localhost:3306).

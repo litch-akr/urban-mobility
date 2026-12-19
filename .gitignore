@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+*.log
+.DS_Store
+# gros fichiers locaux
+*.parquet
+data/
+# Power BI : on versionne le .pbix, pas les fichiers temporaires
+*.pbi*.tmp
